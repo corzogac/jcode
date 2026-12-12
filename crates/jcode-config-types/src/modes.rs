@@ -9,6 +9,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+fn pick_list(base: &[String], overlay: &[String]) -> Vec<String> {
+    if overlay.is_empty() {
+        base.to_vec()
+    } else {
+        overlay.to_vec()
+    }
+}
+
 /// Configuration for a named agentic mode (`[modes.<name>]`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -63,6 +71,20 @@ pub struct AgentModeConfig {
     /// Optional hard USD cost cap per session/run in this mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Expert profile: memory project ids (e.g. `coast-model`) this mode is the
+    /// expert for. See `experts.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_projects: Vec<String>,
+    /// Expert profile: skill tags or names to search first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_tags: Vec<String>,
+    /// Expert profile: knowledge folders or `graphify-out` code graphs the expert reads.
+    /// Their freshness is checked when the mode is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<String>,
+    /// Expert profile: hours after which a knowledge folder counts as stale (default 168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freshness_hours: Option<u64>,
 }
 
 impl AgentModeConfig {
@@ -108,6 +130,27 @@ impl AgentModeConfig {
             },
             max_tokens: overlay.max_tokens.or(self.max_tokens),
             max_cost_usd: overlay.max_cost_usd.or(self.max_cost_usd),
+            memory_projects: pick_list(&self.memory_projects, &overlay.memory_projects),
+            skill_tags: pick_list(&self.skill_tags, &overlay.skill_tags),
+            knowledge: pick_list(&self.knowledge, &overlay.knowledge),
+            freshness_hours: overlay.freshness_hours.or(self.freshness_hours),
+        }
+    }
+
+    /// The prompt text to append for this mode: `system_prompt_append` followed by the
+    /// expert scope section when the mode is an expert profile.
+    pub fn effective_system_prompt_append(&self) -> Option<String> {
+        let append = self
+            .system_prompt_append
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let expert = crate::experts::expert_scope_section(self);
+        match (append, expert) {
+            (Some(a), Some(e)) => Some(format!("{a}\n\n{e}")),
+            (Some(a), None) => Some(a.to_string()),
+            (None, Some(e)) => Some(e),
+            (None, None) => None,
         }
     }
 

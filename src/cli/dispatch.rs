@@ -144,7 +144,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         if let Some(replace) = mode_cfg.system_prompt_replace.as_deref() {
             crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_REPLACE", replace);
         }
-        if let Some(append) = mode_cfg.system_prompt_append.as_deref() {
+        if let Some(append) = mode_cfg.effective_system_prompt_append().as_deref() {
             crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_APPEND", append);
         }
         if let Some(swarm_prompt) = mode_cfg.swarm_prompt_override.as_deref() {

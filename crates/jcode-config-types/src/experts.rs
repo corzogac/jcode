@@ -1,0 +1,358 @@
+//! Expert profiles: a mode that carries a memory scope, skill tags, and knowledge
+//! sources (`memory_projects`, `skill_tags`, `knowledge`, `freshness_hours` in
+//! `[modes.<name>]`).
+//!
+//! The expert section is a short description of where the expert's knowledge
+//! lives and how fresh it is. It does not prefetch memory or prescribe a
+//! workflow: the model decides when to pull a memory packet or a skill. The only
+//! work done up front is a cheap freshness check of each knowledge source, so a
+//! stale code graph or an outdated notes folder is labelled as such instead of
+//! being read as ground truth.
+
+use crate::AgentModeConfig;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Default age (hours) after which a knowledge folder counts as stale.
+pub const DEFAULT_FRESHNESS_HOURS: u64 = 168;
+/// A graph written within this window after the last commit counts as current.
+const GRAPH_COMMIT_SLACK: Duration = Duration::from_secs(60);
+
+/// Freshness of one knowledge source, checked when the mode is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Freshness {
+    /// Updated `age_hours` ago, within the freshness window.
+    Fresh { age_hours: u64 },
+    /// Older than the window, or older than the repo's last commit (code graphs).
+    Stale { reason: String },
+    /// Present but unusable (for example `graphify-out` without `graph.json`).
+    Broken { reason: String },
+    /// The path does not exist.
+    Missing,
+}
+
+impl Freshness {
+    fn label(&self) -> String {
+        match self {
+            Self::Fresh { age_hours } => format!("fresh (updated {})", fmt_age(*age_hours)),
+            Self::Stale { reason } => format!("STALE: {reason}. Prefer the source files"),
+            Self::Broken { reason } => format!("BROKEN: {reason}. Do not use it"),
+            Self::Missing => "missing".to_string(),
+        }
+    }
+}
+
+fn fmt_age(hours: u64) -> String {
+    if hours < 48 {
+        format!("{hours}h ago")
+    } else {
+        format!("{}d ago", hours / 24)
+    }
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn hours_since(t: SystemTime, now: SystemTime) -> u64 {
+    now.duration_since(t).unwrap_or_default().as_secs() / 3600
+}
+
+/// Newest modification time among the folder itself and its direct children.
+/// Shallow on purpose: this runs at session start and must stay cheap.
+fn newest_shallow(dir: &Path) -> Option<SystemTime> {
+    let mut newest = mtime(dir)?;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(t) = entry.metadata().ok().and_then(|m| m.modified().ok())
+                && t > newest
+            {
+                newest = t;
+            }
+        }
+    }
+    Some(newest)
+}
+
+/// `.git/logs/HEAD` changes on every commit, checkout, and pull, so its mtime is a
+/// cheap proxy for "last time the code moved" without spawning git.
+fn repo_last_move(repo: &Path) -> Option<SystemTime> {
+    mtime(&repo.join(".git").join("logs").join("HEAD"))
+}
+
+/// Check one knowledge source. `graphify-out` folders (or a repo that contains one)
+/// are compared with the repo's last commit; other folders and files by age.
+pub fn check_knowledge(path: &Path, max_hours: u64, now: SystemTime) -> Freshness {
+    let graph_dir = if path.file_name().is_some_and(|n| n == "graphify-out") {
+        Some(path.to_path_buf())
+    } else if path.join("graphify-out").is_dir() {
+        Some(path.join("graphify-out"))
+    } else {
+        None
+    };
+
+    if let Some(graph_dir) = graph_dir {
+        if !graph_dir.exists() {
+            return Freshness::Missing;
+        }
+        let Some(graph_time) = mtime(&graph_dir.join("graph.json")) else {
+            return Freshness::Broken {
+                reason: "graphify-out has no graph.json".to_string(),
+            };
+        };
+        let repo = graph_dir.parent().unwrap_or(Path::new("."));
+        if let Some(moved) = repo_last_move(repo)
+            && moved > graph_time + GRAPH_COMMIT_SLACK
+        {
+            return Freshness::Stale {
+                reason: format!(
+                    "code graph built {}, before the last commit",
+                    fmt_age(hours_since(graph_time, now))
+                ),
+            };
+        }
+        let age = hours_since(graph_time, now);
+        if age > max_hours {
+            return Freshness::Stale {
+                reason: format!("code graph built {}", fmt_age(age)),
+            };
+        }
+        return Freshness::Fresh { age_hours: age };
+    }
+
+    let newest = if path.is_dir() {
+        newest_shallow(path)
+    } else {
+        mtime(path)
+    };
+    match newest {
+        None => Freshness::Missing,
+        Some(t) => {
+            let age = hours_since(t, now);
+            if age > max_hours {
+                Freshness::Stale {
+                    reason: format!("last updated {}", fmt_age(age)),
+                }
+            } else {
+                Freshness::Fresh { age_hours: age }
+            }
+        }
+    }
+}
+
+fn clean(list: &[String]) -> Vec<&str> {
+    list.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// True when the mode carries any expert field.
+pub fn is_expert(cfg: &AgentModeConfig) -> bool {
+    !clean(&cfg.memory_projects).is_empty()
+        || !clean(&cfg.skill_tags).is_empty()
+        || !clean(&cfg.knowledge).is_empty()
+}
+
+/// Build the expert section, or `None` when the mode is not an expert profile.
+pub fn expert_scope_section(cfg: &AgentModeConfig) -> Option<String> {
+    expert_scope_section_at(cfg, SystemTime::now())
+}
+
+/// Same as [`expert_scope_section`] with an explicit clock (for tests).
+pub fn expert_scope_section_at(cfg: &AgentModeConfig, now: SystemTime) -> Option<String> {
+    if !is_expert(cfg) {
+        return None;
+    }
+    let projects = clean(&cfg.memory_projects);
+    let tags = clean(&cfg.skill_tags);
+    let knowledge = clean(&cfg.knowledge);
+    let max_hours = cfg.freshness_hours.unwrap_or(DEFAULT_FRESHNESS_HOURS);
+
+    let mut out = String::from("# Expert scope\n");
+    if let Some(desc) = cfg
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str(&format!("\nYou are the expert for: {desc}.\n"));
+    }
+    if !projects.is_empty() {
+        out.push_str(&format!(
+            "\nProject memory: {}. Pull it with the memory tools (for example \
+             a `memory_packet` tool, then `memory_recall` for specifics) when past \
+             results, decisions, or people matter. Memory from other projects is allowed \
+             when the task crosses into them.\n",
+            projects.join(", ")
+        ));
+    }
+    if !tags.is_empty() {
+        out.push_str(&format!(
+            "\nSkills to search first: {}. Load a skill only when the task needs it.\n",
+            tags.join(", ")
+        ));
+    }
+    if !knowledge.is_empty() {
+        out.push_str("\nKnowledge sources (checked when this mode started):\n");
+        for raw in knowledge {
+            let status = check_knowledge(&expand_home(raw), max_hours, now);
+            out.push_str(&format!("- {raw}: {}\n", status.label()));
+        }
+    }
+    out.push_str(
+        "\nMemory and notes are dated evidence, not ground truth. When they disagree with \
+         the files, data, or results archive, the files win: say so, and propose a memory \
+         correction at the end of the task.",
+    );
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("jcode-experts-{tag}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn expert(knowledge: Vec<String>) -> AgentModeConfig {
+        AgentModeConfig {
+            description: Some("Coastal sediment modelling".into()),
+            memory_projects: vec!["coast-model".into(), " tides ".into(), "".into()],
+            skill_tags: vec!["delft3d".into()],
+            knowledge,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn plain_mode_has_no_expert_section() {
+        let cfg = AgentModeConfig {
+            system_prompt_append: Some("Domain rules".into()),
+            ..Default::default()
+        };
+        assert!(expert_scope_section(&cfg).is_none());
+        assert_eq!(
+            cfg.effective_system_prompt_append().as_deref(),
+            Some("Domain rules")
+        );
+    }
+
+    #[test]
+    fn expert_section_lists_scope_and_is_appended_after_mode_text() {
+        let mut cfg = expert(vec![]);
+        cfg.system_prompt_append = Some("Domain rules".into());
+        let text = cfg.effective_system_prompt_append().unwrap();
+        assert!(text.starts_with("Domain rules\n\n# Expert scope"));
+        assert!(text.contains("Project memory: coast-model, tides."));
+        assert!(text.contains("Skills to search first: delft3d."));
+        assert!(text.contains("the files win"));
+    }
+
+    #[test]
+    fn graph_without_graph_json_is_broken() {
+        let repo = tmpdir("broken");
+        fs::create_dir_all(repo.join("graphify-out")).unwrap();
+        fs::write(repo.join("graphify-out/GRAPH_REPORT.md"), "old").unwrap();
+        let status = check_knowledge(&repo, 24, SystemTime::now());
+        assert!(matches!(status, Freshness::Broken { .. }), "{status:?}");
+        fs::remove_dir_all(repo).ok();
+    }
+
+    #[test]
+    fn graph_older_than_last_commit_is_stale_and_newer_is_fresh() {
+        let repo = tmpdir("graph");
+        fs::create_dir_all(repo.join("graphify-out")).unwrap();
+        fs::create_dir_all(repo.join(".git/logs")).unwrap();
+        fs::write(repo.join("graphify-out/graph.json"), "{}").unwrap();
+        let graph_time = mtime(&repo.join("graphify-out/graph.json")).unwrap();
+
+        // Graph written after the last commit: fresh.
+        fs::write(repo.join(".git/logs/HEAD"), "c1").unwrap();
+        let commit = fs::File::options()
+            .write(true)
+            .open(repo.join(".git/logs/HEAD"))
+            .unwrap();
+        commit
+            .set_modified(graph_time - Duration::from_secs(3600))
+            .unwrap();
+        let fresh = check_knowledge(&repo.join("graphify-out"), 24, SystemTime::now());
+        assert!(matches!(fresh, Freshness::Fresh { .. }), "{fresh:?}");
+
+        // A commit lands after the graph: stale.
+        commit
+            .set_modified(graph_time + Duration::from_secs(3600))
+            .unwrap();
+        let stale = check_knowledge(&repo, 24, SystemTime::now());
+        assert!(matches!(stale, Freshness::Stale { .. }), "{stale:?}");
+        fs::remove_dir_all(repo).ok();
+    }
+
+    #[test]
+    fn notes_folder_goes_stale_by_age() {
+        let dir = tmpdir("notes");
+        fs::write(dir.join("results.md"), "r").unwrap();
+        let now = SystemTime::now();
+        assert!(matches!(
+            check_knowledge(&dir, 168, now),
+            Freshness::Fresh { .. }
+        ));
+        let later = now + Duration::from_secs(200 * 3600);
+        assert!(matches!(
+            check_knowledge(&dir, 168, later),
+            Freshness::Stale { .. }
+        ));
+        assert_eq!(
+            check_knowledge(&dir.join("nope"), 168, now),
+            Freshness::Missing
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn knowledge_lines_carry_status_labels() {
+        let dir = tmpdir("labels");
+        let cfg = expert(vec![
+            dir.display().to_string(),
+            dir.join("missing").display().to_string(),
+        ]);
+        let text = expert_scope_section(&cfg).unwrap();
+        assert!(text.contains(": fresh (updated 0h ago)"), "{text}");
+        assert!(text.contains("missing: missing"), "{text}");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn expert_fields_deserialize_and_merge() {
+        let cfg: AgentModeConfig = serde_json::from_value(serde_json::json!({
+            "memory_projects": ["model-distill"],
+            "knowledge": ["~/Projects/model-distill"],
+            "freshness_hours": 48
+        }))
+        .unwrap();
+        assert!(is_expert(&cfg));
+        let base = expert(vec!["~/a".into()]);
+        let merged = base.merged_with(&cfg);
+        assert_eq!(merged.memory_projects, vec!["model-distill".to_string()]);
+        assert_eq!(merged.skill_tags, vec!["delft3d".to_string()]);
+        assert_eq!(merged.freshness_hours, Some(48));
+    }
+}

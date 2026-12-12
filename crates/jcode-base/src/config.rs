@@ -715,7 +715,10 @@ pub fn apply_agent_mode_env(mode_name: &str, cfg: &AgentModeConfig) {
         None => crate::env::remove_var(key),
     };
     set_or_clear("JCODE_MODE_SYSTEM_PROMPT_REPLACE", cfg.system_prompt_replace.as_deref());
-    set_or_clear("JCODE_MODE_SYSTEM_PROMPT_APPEND", cfg.system_prompt_append.as_deref());
+    set_or_clear(
+        "JCODE_MODE_SYSTEM_PROMPT_APPEND",
+        cfg.effective_system_prompt_append().as_deref(),
+    );
     set_or_clear("JCODE_MODE_SWARM_PROMPT", cfg.swarm_prompt_override.as_deref());
     if cfg.require_approval_tools.is_empty() {
         crate::env::remove_var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS");

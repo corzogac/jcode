@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod experts;
 pub mod modes;
 pub use modes::{AgentModeConfig, builtin_mode_presets, list_available_modes, resolve_mode};
 mod display;

@@ -54,6 +54,39 @@ reasoning_effort = "high"
 system_prompt_append = "Check every factual claim against primary sources."
 ```
 
+## Expert profiles
+
+A mode becomes an *expert profile* when it sets any of `memory_projects`,
+`skill_tags`, or `knowledge`. An expert is not a long-lived agent: every session
+started with the mode is fresh, so the same expert can run in several sessions
+at once. What persists is the memory and knowledge it points to.
+
+```toml
+[modes.coast]
+description = "Coastal sediment modelling"
+memory_projects = ["coast-model", "tides"]   # memory project ids
+skill_tags = ["delft3d", "bathymetry"]       # skills to search first
+knowledge = ["~/Projects/coast/docs/knowledge", "~/Projects/coast"]
+freshness_hours = 72                         # default 168
+```
+
+When the mode is applied (at startup or with `/mode`), Jcode appends a short
+`# Expert scope` section to the system prompt. It names the memory projects and
+skill tags and lists each knowledge source with a freshness label:
+
+- **fresh**: updated within `freshness_hours`.
+- **STALE**: older than that, or (for a `graphify-out` code graph, or a repo
+  containing one) built before the repo's last commit. The model is told to
+  prefer the source files.
+- **BROKEN**: a `graphify-out` folder without `graph.json`. The model is told
+  not to use it.
+- **missing**: the path does not exist.
+
+The check is shallow and cheap (file modification times and `.git/logs/HEAD`,
+no git process). The section does not prefetch memory or prescribe a workflow:
+the model pulls a memory packet or loads a skill when the task needs it, and is
+told that files and data win over memory when they disagree.
+
 ## Precedence
 
 1. Explicit CLI flags (`--model`, `--tools`, `--tool-profile`, `--mcp-tools`) and explicit project/global `.jcode/system-prompt.md` or `.jcode/swarm-prompt.md` files always take precedence.
