@@ -80,6 +80,9 @@ skill tags and lists each knowledge source with a freshness label:
   prefer the source files.
 - **BROKEN**: a `graphify-out` folder without `graph.json`. The model is told
   not to use it.
+- **source repo**: a git repository without a code graph. It is the ground
+  truth and is read directly, so it is never marked stale; its last git activity
+  is shown for context.
 - **missing**: the path does not exist.
 
 The check is shallow and cheap (file modification times and `.git/logs/HEAD`,

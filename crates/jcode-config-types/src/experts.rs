@@ -25,6 +25,9 @@ pub enum Freshness {
     Fresh { age_hours: u64 },
     /// Older than the window, or older than the repo's last commit (code graphs).
     Stale { reason: String },
+    /// A source repository read directly (git repo without a code graph). Age is
+    /// informational only: the repo is the ground truth, so it is never stale.
+    Source { age_hours: u64 },
     /// Present but unusable (for example `graphify-out` without `graph.json`).
     Broken { reason: String },
     /// The path does not exist.
@@ -35,6 +38,12 @@ impl Freshness {
     fn label(&self) -> String {
         match self {
             Self::Fresh { age_hours } => format!("fresh (updated {})", fmt_age(*age_hours)),
+            Self::Source { age_hours } => {
+                format!(
+                    "source repo, read directly (last git activity {})",
+                    fmt_age(*age_hours)
+                )
+            }
             Self::Stale { reason } => format!("STALE: {reason}. Prefer the source files"),
             Self::Broken { reason } => format!("BROKEN: {reason}. Do not use it"),
             Self::Missing => "missing".to_string(),
@@ -128,6 +137,16 @@ pub fn check_knowledge(path: &Path, max_hours: u64, now: SystemTime) -> Freshnes
             };
         }
         return Freshness::Fresh { age_hours: age };
+    }
+
+    if path.join(".git").exists() {
+        let moved = repo_last_move(path).or_else(|| mtime(path));
+        return match moved {
+            Some(t) => Freshness::Source {
+                age_hours: hours_since(t, now),
+            },
+            None => Freshness::Missing,
+        };
     }
 
     let newest = if path.is_dir() {
@@ -325,6 +344,17 @@ mod tests {
             Freshness::Missing
         );
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn plain_git_repo_is_source_never_stale() {
+        let repo = tmpdir("source");
+        fs::create_dir_all(repo.join(".git/logs")).unwrap();
+        fs::write(repo.join(".git/logs/HEAD"), "c1").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(1000 * 3600);
+        let status = check_knowledge(&repo, 24, later);
+        assert!(matches!(status, Freshness::Source { .. }), "{status:?}");
+        fs::remove_dir_all(repo).ok();
     }
 
     #[test]
