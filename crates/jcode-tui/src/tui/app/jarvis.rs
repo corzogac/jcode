@@ -37,8 +37,11 @@ impl App {
             ));
         }
         self.prepare_cloud_environment(remote).await?;
-        if crate::tui::jarvis::enabled()
-            && !remote.jarvis_tools_configured
+        // Also re-send when `/mode` changed (or cleared) the mode prompt mid-session.
+        let mode_changed =
+            remote.sent_mode_prompt != crate::tui::mode_prompt::mode_prompt_append();
+        if ((crate::tui::mode_prompt::session_config_wanted() && !remote.jarvis_tools_configured)
+            || mode_changed)
             && remote.local_tools_request.is_none()
             && self.remote_session_id.is_some()
             && remote.has_loaded_history()

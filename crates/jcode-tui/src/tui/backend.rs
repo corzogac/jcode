@@ -164,6 +164,8 @@ pub struct RemoteConnection {
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
+    /// Mode prompt text last sent with `ConfigureTools` (see `mode_prompt`).
+    pub(crate) sent_mode_prompt: Option<String>,
     pub(crate) local_tools_request: Option<u64>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
     client_instance_id: Option<String>,
@@ -356,6 +358,7 @@ impl RemoteConnection {
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
+            sent_mode_prompt: None,
             local_tools_request: None,
             cloud_callbacks: Vec::new(),
             client_instance_id: client_instance_id.map(str::to_string),
@@ -1326,6 +1329,7 @@ impl RemoteConnection {
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
+            sent_mode_prompt: None,
             local_tools_request: None,
             cloud_callbacks: Vec::new(),
             client_instance_id: None,
@@ -1361,6 +1365,7 @@ impl RemoteConnection {
         if self.session_id.as_deref() != Some(id.as_str()) {
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
+            self.sent_mode_prompt = None;
             self.local_tools_request = None;
         }
         self.session_id = Some(id);

@@ -5,6 +5,7 @@ use picker_memory::estimate_picker_entry_bytes;
 pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
+pub(crate) mod mode_prompt;
 pub mod justrust_status;
 pub(crate) mod screen_context;
 pub mod sync_wait_ratio;

@@ -23,6 +23,8 @@ impl RemoteConnection {
         &mut self,
         tools: crate::protocol::SessionToolConfig,
     ) -> Result<()> {
+        self.sent_mode_prompt = crate::tui::mode_prompt::mode_prompt_append();
+        let tools = crate::tui::mode_prompt::with_mode_prompt(tools);
         let tools = if crate::tui::jarvis::enabled() {
             crate::tui::jarvis::with_speech(tools)
         } else {
@@ -48,6 +50,7 @@ impl RemoteConnection {
         .await?;
         self.local_tools_request = None;
         self.jarvis_tools_configured = false;
+        self.sent_mode_prompt = None;
         Ok(())
     }
 
@@ -56,7 +59,7 @@ impl RemoteConnection {
             return false;
         }
         self.local_tools_request = None;
-        self.jarvis_tools_configured = accepted && crate::tui::jarvis::enabled();
+        self.jarvis_tools_configured = accepted && crate::tui::mode_prompt::session_config_wanted();
         true
     }
 
