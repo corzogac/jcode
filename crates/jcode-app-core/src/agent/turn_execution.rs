@@ -80,7 +80,20 @@ impl Agent {
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn(false).await
+        // Debug-socket messages, ambient and overnight runs use this path. Fire
+        // the same lifecycle hooks as `run_once` and streaming turns, so hooks
+        // that keep per-turn state (e.g. a tool budget reset on `turn_start`)
+        // see these turns too.
+        let turn_started_at = Instant::now();
+        let start_message_index = self.message_count();
+        self.fire_turn_start_hook("capture");
+        let result = self.run_turn(false).await;
+        let outcome = result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!("{e}"));
+        self.fire_turn_end_hook(&outcome, turn_started_at, start_message_index);
+        result
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)

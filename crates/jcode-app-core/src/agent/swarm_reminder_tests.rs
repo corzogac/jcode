@@ -346,3 +346,50 @@ async fn jarvis_default_reasoning_effort_respects_persisted_session_and_non_root
         Some("medium")
     );
 }
+
+/// `run_once_capture` (debug-socket messages, ambient, overnight) must fire the
+/// same `turn_start` hook as other turn entry points, so per-turn hook state
+/// (such as a tool budget) resets for these turns too.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_once_capture_fires_turn_start_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    // The sandbox holds the test env lock for the whole test.
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let marker = dir.path().join("fired");
+    let script = dir.path().join("turn_start.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$JCODE_HOOK_EVENT\" > '{}'\n",
+            marker.display()
+        ),
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let previous = std::env::var_os("JCODE_HOOK_TURN_START");
+    crate::env::set_var("JCODE_HOOK_TURN_START", &script);
+
+    let provider: Arc<dyn Provider> = Arc::new(EffortProvider { effort: None });
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    // The provider errors on complete; the hook fires before the model call.
+    let _ = agent.run_once_capture("hello").await;
+
+    let mut fired = String::new();
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(&marker)
+            && !text.is_empty()
+        {
+            fired = text;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    match previous {
+        Some(value) => crate::env::set_var("JCODE_HOOK_TURN_START", value),
+        None => crate::env::remove_var("JCODE_HOOK_TURN_START"),
+    }
+    assert_eq!(fired.trim(), "turn_start");
+}
