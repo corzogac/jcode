@@ -269,6 +269,14 @@ impl Agent {
             self.session.model = Some(self.provider_model());
             return;
         };
+        // Heal sessions saved before the key followed the route: a named
+        // OpenAI-compatible profile recorded as `openrouter` would otherwise be
+        // restored onto the public OpenRouter API, which rejects its model id.
+        self.session.provider_key =
+            crate::provider::MultiProvider::reconcile_session_provider_key_with_route(
+                self.session.provider_key.as_deref(),
+                self.session.route_api_method.as_deref(),
+            );
         match crate::provider::restore_session_model(
             self.provider.as_ref(),
             &model,

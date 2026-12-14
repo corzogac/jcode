@@ -320,6 +320,11 @@ impl Agent {
         {
             self.session.route_api_method = None;
         }
+        self.session.provider_key =
+            crate::provider::MultiProvider::reconcile_session_provider_key_with_route(
+                self.session.provider_key.as_deref(),
+                self.session.route_api_method.as_deref(),
+            );
         self.session.model = Some(self.provider_model());
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);

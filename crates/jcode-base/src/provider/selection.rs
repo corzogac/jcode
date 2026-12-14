@@ -226,6 +226,42 @@ impl MultiProvider {
     /// (and whose `route_api_method` was not also persisted, e.g. inherited by a
     /// child/forked session) still reconstructs the Anthropic API-key route
     /// instead of falling through to Auto (which prefers OAuth).
+    /// Keep a session's `provider_key` consistent with its route.
+    ///
+    /// Named OpenAI-compatible profiles (DeepSeek, Kimi, ...) run on the
+    /// OpenRouter runtime, whose `Provider::name()` is `openrouter`. Deriving the
+    /// key from that name records `openrouter` even though the route says
+    /// `openai-compatible:<profile>`. Any restore path that reads the key
+    /// without the route then sends the profile's model id to the public
+    /// OpenRouter API, which rejects it ("<model> is not a valid model ID"),
+    /// and the session falls back to the server default model after a reload.
+    /// When the route names a profile and the key is the generic `openrouter`
+    /// (or missing), the profile id is the true key.
+    pub fn reconcile_session_provider_key_with_route(
+        provider_key: Option<&str>,
+        route_api_method: Option<&str>,
+    ) -> Option<String> {
+        let provider_key = provider_key
+            .map(str::trim)
+            .filter(|provider_key| !provider_key.is_empty());
+        let profile_id = route_api_method
+            .map(str::trim)
+            .filter(|method| !method.is_empty())
+            .and_then(|method| match ModelRouteApiMethod::parse(method) {
+                ModelRouteApiMethod::OpenAiCompatible {
+                    profile_id: Some(profile_id),
+                } => Some(profile_id),
+                _ => None,
+            });
+        match (provider_key, profile_id) {
+            (None, Some(profile_id)) => Some(profile_id),
+            (Some(key), Some(profile_id)) if key.eq_ignore_ascii_case("openrouter") => {
+                Some(profile_id)
+            }
+            (key, _) => key.map(str::to_string),
+        }
+    }
+
     pub(crate) fn canonical_session_provider_key(provider_key: &str) -> &str {
         // Fold any dual-auth (Anthropic/OpenAI OAuth-vs-API) alias onto its
         // canonical session key via the single shared parser, so this never
@@ -581,6 +617,37 @@ impl MultiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_key_follows_compatible_profile_route() {
+        let route = Some("openai-compatible:deepseek");
+        // The generic OpenRouter runtime name must not override the profile.
+        assert_eq!(
+            MultiProvider::reconcile_session_provider_key_with_route(Some("openrouter"), route),
+            Some("deepseek".to_string())
+        );
+        assert_eq!(
+            MultiProvider::reconcile_session_provider_key_with_route(None, route),
+            Some("deepseek".to_string())
+        );
+        // A real OpenRouter route keeps its key.
+        assert_eq!(
+            MultiProvider::reconcile_session_provider_key_with_route(
+                Some("openrouter"),
+                Some("openrouter")
+            ),
+            Some("openrouter".to_string())
+        );
+        // An unrelated explicit key is never rewritten.
+        assert_eq!(
+            MultiProvider::reconcile_session_provider_key_with_route(Some("claude"), route),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            MultiProvider::reconcile_session_provider_key_with_route(Some("openrouter"), None),
+            Some("openrouter".to_string())
+        );
+    }
 
     #[test]
     fn login_provider_defaults_are_canonical_config_keys() {
