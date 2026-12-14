@@ -85,6 +85,15 @@ pub struct AgentModeConfig {
     /// Expert profile: hours after which a knowledge folder counts as stale (default 168).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freshness_hours: Option<u64>,
+    /// Expert profile: the evidence a finished task must rest on, such as
+    /// `validation` (model against observations), `verification` (the code does
+    /// what it claims), or `reproduction` (a rerun matches an archived run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    /// Expert profile: conditions that must all hold before the task is reported
+    /// done. The agent reports each one as met or not met, with where it checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<String>,
 }
 
 impl AgentModeConfig {
@@ -134,6 +143,8 @@ impl AgentModeConfig {
             skill_tags: pick_list(&self.skill_tags, &overlay.skill_tags),
             knowledge: pick_list(&self.knowledge, &overlay.knowledge),
             freshness_hours: overlay.freshness_hours.or(self.freshness_hours),
+            evidence: overlay.evidence.clone().or_else(|| self.evidence.clone()),
+            done_when: pick_list(&self.done_when, &overlay.done_when),
         }
     }
 

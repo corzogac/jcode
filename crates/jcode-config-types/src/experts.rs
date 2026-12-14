@@ -181,6 +181,50 @@ pub fn is_expert(cfg: &AgentModeConfig) -> bool {
     !clean(&cfg.memory_projects).is_empty()
         || !clean(&cfg.skill_tags).is_empty()
         || !clean(&cfg.knowledge).is_empty()
+        || !clean(&cfg.done_when).is_empty()
+        || cfg
+            .evidence
+            .as_deref()
+            .is_some_and(|e| !e.trim().is_empty())
+}
+
+/// The task contract: the evidence a finished task must rest on and the
+/// conditions that must hold before it is reported done. Goal drift between
+/// sessions showed up as a clear goal with no stated evidence (a validation
+/// case filed as a reproduction, a revision called finished before its reruns
+/// existed), so the contract names the evidence and asks for each condition
+/// to be reported against what was actually checked.
+fn contract_section(cfg: &AgentModeConfig) -> Option<String> {
+    let evidence = cfg
+        .evidence
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    let done_when = clean(&cfg.done_when);
+    if evidence.is_none() && done_when.is_empty() {
+        return None;
+    }
+    let mut out = String::from("\n## Task contract\n");
+    if let Some(evidence) = evidence {
+        out.push_str(&format!(
+            "\nRequired evidence: {evidence}. If the work cannot produce this kind of \
+             evidence (for example the original runs or observations are missing), say so \
+             and record the task as not assessed. Never relabel it as a weaker kind of \
+             evidence to call it done.\n"
+        ));
+    }
+    if !done_when.is_empty() {
+        out.push_str("\nDone when all of these hold:\n");
+        for item in &done_when {
+            out.push_str(&format!("- {item}\n"));
+        }
+    }
+    out.push_str(
+        "\nBefore reporting DONE, list every condition as met or not met, with the file, \
+         run, or command that shows it, and state the evidence type you have. If any \
+         condition is not met, report PARTIAL, not DONE.\n",
+    );
+    Some(out)
 }
 
 /// Build the expert section, or `None` when the mode is not an expert profile.
@@ -228,6 +272,9 @@ pub fn expert_scope_section_at(cfg: &AgentModeConfig, now: SystemTime) -> Option
             let status = check_knowledge(&expand_home(raw), max_hours, now);
             out.push_str(&format!("- {raw}: {}\n", status.label()));
         }
+    }
+    if let Some(contract) = contract_section(cfg) {
+        out.push_str(&contract);
     }
     out.push_str(
         "\nMemory and notes are dated evidence, not ground truth. When they disagree with \
@@ -368,6 +415,51 @@ mod tests {
         assert!(text.contains(": fresh (updated 0h ago)"), "{text}");
         assert!(text.contains("missing: missing"), "{text}");
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn contract_names_evidence_and_done_conditions() {
+        let cfg: AgentModeConfig = serde_json::from_value(serde_json::json!({
+            "evidence": "validation",
+            "done_when": ["model compared with observed depths", " ", "tools/ci.py passes"]
+        }))
+        .unwrap();
+        assert!(is_expert(&cfg), "a contract alone makes an expert profile");
+        let text = expert_scope_section(&cfg).unwrap();
+        assert!(text.contains("## Task contract"), "{text}");
+        assert!(text.contains("Required evidence: validation."), "{text}");
+        assert!(
+            text.contains("- model compared with observed depths\n"),
+            "{text}"
+        );
+        assert!(text.contains("- tools/ci.py passes\n"), "{text}");
+        assert!(
+            !text.contains("- \n"),
+            "blank conditions are dropped: {text}"
+        );
+        assert!(text.contains("report PARTIAL, not DONE"), "{text}");
+    }
+
+    #[test]
+    fn profile_without_contract_has_no_contract_section() {
+        let text = expert_scope_section(&expert(vec![])).unwrap();
+        assert!(!text.contains("Task contract"), "{text}");
+    }
+
+    #[test]
+    fn contract_fields_merge_overlay_first() {
+        let base = AgentModeConfig {
+            evidence: Some("verification".into()),
+            done_when: vec!["tests pass".into()],
+            ..Default::default()
+        };
+        let overlay = AgentModeConfig {
+            evidence: Some("validation".into()),
+            ..Default::default()
+        };
+        let merged = base.merged_with(&overlay);
+        assert_eq!(merged.evidence.as_deref(), Some("validation"));
+        assert_eq!(merged.done_when, vec!["tests pass".to_string()]);
     }
 
     #[test]
