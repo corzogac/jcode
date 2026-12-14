@@ -706,6 +706,29 @@ pub fn active_agent_mode_name() -> String {
         .unwrap_or_else(|| "coding".to_string())
 }
 
+/// The mode prompt text, with the expert's home paragraph for expert profiles.
+/// Creates the home layout on first use (never overwrites existing files).
+pub fn mode_prompt_append(mode_name: &str, cfg: &AgentModeConfig) -> Option<String> {
+    let base = cfg.effective_system_prompt_append();
+    let home = crate::storage::jcode_dir()
+        .ok()
+        .and_then(|jd| jcode_config_types::experts::expert_home(mode_name, cfg, &jd));
+    let Some(home) = home else {
+        return base;
+    };
+    if let Err(err) = jcode_config_types::experts::ensure_expert_home(&home, mode_name) {
+        crate::logging::warn(&format!(
+            "Could not create expert home {}: {err}",
+            home.display()
+        ));
+    }
+    let section = jcode_config_types::experts::home_section(&home);
+    Some(match base {
+        Some(base) => format!("{base}\n\n{section}"),
+        None => section,
+    })
+}
+
 /// Apply an `AgentModeConfig` to the process's `JCODE_MODE_*` environment variables,
 /// clearing any stale prompt/policy overrides left over from a previous mode.
 pub fn apply_agent_mode_env(mode_name: &str, cfg: &AgentModeConfig) {
@@ -717,7 +740,7 @@ pub fn apply_agent_mode_env(mode_name: &str, cfg: &AgentModeConfig) {
     set_or_clear("JCODE_MODE_SYSTEM_PROMPT_REPLACE", cfg.system_prompt_replace.as_deref());
     set_or_clear(
         "JCODE_MODE_SYSTEM_PROMPT_APPEND",
-        cfg.effective_system_prompt_append().as_deref(),
+        mode_prompt_append(mode_name, cfg).as_deref(),
     );
     set_or_clear("JCODE_MODE_SWARM_PROMPT", cfg.swarm_prompt_override.as_deref());
     if cfg.require_approval_tools.is_empty() {

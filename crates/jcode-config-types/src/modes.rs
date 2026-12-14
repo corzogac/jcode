@@ -94,6 +94,11 @@ pub struct AgentModeConfig {
     /// done. The agent reports each one as met or not met, with where it checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done_when: Vec<String>,
+    /// Expert profile: the expert's own home folder (default
+    /// `~/.jcode/experts/<mode>`). Notes, plans, scratch files and jcode memory
+    /// live there whichever folder the session was started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl AgentModeConfig {
@@ -145,6 +150,7 @@ impl AgentModeConfig {
             freshness_hours: overlay.freshness_hours.or(self.freshness_hours),
             evidence: overlay.evidence.clone().or_else(|| self.evidence.clone()),
             done_when: pick_list(&self.done_when, &overlay.done_when),
+            home: overlay.home.clone().or_else(|| self.home.clone()),
         }
     }
 

@@ -170,14 +170,45 @@ impl MemoryEntryEmbeddingExt for MemoryEntry {
 
 /// Per-project memory file for `project_dir`. Keyed by the absolute path, so a
 /// migrated session that keeps the same repo path keeps the same memories.
+///
+/// A folder that belongs to an expert profile (inside its home or one of its
+/// knowledge sources) is keyed by the expert's home instead, so sessions
+/// started anywhere in that expert's repositories share one memory.
 pub fn project_memory_file(project_dir: &std::path::Path) -> Result<PathBuf> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    project_dir.hash(&mut hasher);
-    let project_hash = format!("{:016x}", hasher.finish());
-    let memory_dir = storage::jcode_dir()?.join("memory").join("projects");
-    Ok(memory_dir.join(format!("{}.json", project_hash)))
+    let jcode_dir = storage::jcode_dir()?;
+    let expert_root = jcode_config_types::experts::expert_memory_root(
+        project_dir,
+        &crate::config::config().modes,
+        &jcode_dir,
+    );
+    let memory_dir = jcode_dir.join("memory").join("projects");
+    let file_for = |dir: &std::path::Path| {
+        let mut hasher = DefaultHasher::new();
+        dir.hash(&mut hasher);
+        memory_dir.join(format!("{:016x}.json", hasher.finish()))
+    };
+    let Some(expert_root) = expert_root else {
+        return Ok(file_for(project_dir));
+    };
+    let expert_file = file_for(&expert_root);
+    // First use of the expert's memory: seed it from the start folder's own
+    // memory so nothing recorded there before disappears from view. The old
+    // file is copied, never moved or deleted.
+    if !expert_file.exists() {
+        let legacy = file_for(project_dir);
+        if legacy != expert_file && legacy.exists() {
+            if let Err(err) = std::fs::copy(&legacy, &expert_file) {
+                crate::logging::warn(&format!(
+                    "Could not seed expert memory {} from {}: {err}",
+                    expert_file.display(),
+                    legacy.display()
+                ));
+            }
+        }
+    }
+    Ok(expert_file)
 }
 
 #[derive(Debug, Clone)]

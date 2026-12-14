@@ -284,6 +284,98 @@ pub fn expert_scope_section_at(cfg: &AgentModeConfig, now: SystemTime) -> Option
     Some(out)
 }
 
+/// The expert's home folder: `home` from the profile, or
+/// `<jcode_dir>/experts/<mode>`. `None` when the mode is not an expert profile.
+pub fn expert_home(mode_name: &str, cfg: &AgentModeConfig, jcode_dir: &Path) -> Option<PathBuf> {
+    if let Some(home) = cfg.home.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        return Some(expand_home(home));
+    }
+    if !is_expert(cfg) {
+        return None;
+    }
+    let name: String = mode_name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    Some(jcode_dir.join("experts").join(name))
+}
+
+/// Create the home layout (`notes/`, `scratch/`, a README) if it is missing.
+/// Never overwrites anything already there.
+pub fn ensure_expert_home(home: &Path, mode_name: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home.join("notes"))?;
+    std::fs::create_dir_all(home.join("scratch"))?;
+    let readme = home.join("README.md");
+    if !readme.exists() {
+        std::fs::write(
+            &readme,
+            format!(
+                "# Expert home: {mode_name}\n\n\
+                 - notes/: findings, decisions and plans this expert keeps between sessions.\n\
+                 - scratch/: temporary files; safe to clear.\n\n\
+                 jcode files this expert's memory under this folder, whichever folder a \
+                 session starts in. The folder a session starts in is only the work target.\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Prompt paragraph that tells the agent where its home is.
+pub fn home_section(home: &Path) -> String {
+    format!(
+        "## Your home\n\nYour home folder is {home}. Keep your notes (notes/), plans and \
+         scratch files (scratch/) there, wherever this session was started. Do not leave \
+         notes, plans or scratch files in the folder you were started in: that folder is the \
+         work target, and you change it only as the task requires.",
+        home = home.display()
+    )
+}
+
+/// Memory root for a working folder: the home of the expert that owns it.
+///
+/// A folder belongs to an expert when it is inside the expert's home or inside
+/// one of its knowledge sources; the longest (most specific) match wins. This
+/// lets every session started anywhere inside an expert's repositories share
+/// one memory instead of one memory file per start folder.
+pub fn expert_memory_root(
+    dir: &Path,
+    modes: &std::collections::BTreeMap<String, AgentModeConfig>,
+    jcode_dir: &Path,
+) -> Option<PathBuf> {
+    let mut best: Option<(usize, PathBuf)> = None;
+    for (name, cfg) in modes {
+        let Some(home) = expert_home(name, cfg, jcode_dir) else {
+            continue;
+        };
+        let mut roots = vec![home.clone()];
+        roots.extend(clean(&cfg.knowledge).into_iter().map(expand_home));
+        for root in roots {
+            let root = root.components().collect::<PathBuf>();
+            if root.as_os_str().is_empty() || root == Path::new("/") {
+                continue;
+            }
+            if dir.starts_with(&root) {
+                let depth = root.components().count();
+                if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+                    best = Some((depth, home.clone()));
+                }
+            }
+        }
+    }
+    best.map(|(_, home)| home)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +506,66 @@ mod tests {
         let text = expert_scope_section(&cfg).unwrap();
         assert!(text.contains(": fresh (updated 0h ago)"), "{text}");
         assert!(text.contains("missing: missing"), "{text}");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn expert_home_defaults_under_jcode_dir_and_honours_override() {
+        let jd = Path::new("/j");
+        assert_eq!(
+            expert_home("wwb", &expert(vec![]), jd),
+            Some(PathBuf::from("/j/experts/wwb"))
+        );
+        assert_eq!(expert_home("coding", &AgentModeConfig::default(), jd), None);
+        let custom = AgentModeConfig {
+            home: Some("/data/agents/tides".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            expert_home("tides", &custom, jd),
+            Some(PathBuf::from("/data/agents/tides"))
+        );
+        assert_eq!(
+            expert_home("a b/c", &expert(vec![]), jd),
+            Some(PathBuf::from("/j/experts/a-b-c"))
+        );
+    }
+
+    #[test]
+    fn memory_root_follows_the_most_specific_expert() {
+        let jd = Path::new("/j");
+        let mut modes = std::collections::BTreeMap::new();
+        modes.insert("lab".to_string(), expert(vec!["/w/lab".into()]));
+        modes.insert("book".to_string(), expert(vec!["/w/lab/book".into()]));
+        modes.insert("plain".to_string(), AgentModeConfig::default());
+        let root = |d: &str| expert_memory_root(Path::new(d), &modes, jd);
+        assert_eq!(root("/w/lab/src"), Some(PathBuf::from("/j/experts/lab")));
+        assert_eq!(
+            root("/w/lab/book/ch1"),
+            Some(PathBuf::from("/j/experts/book"))
+        );
+        assert_eq!(
+            root("/j/experts/lab/notes"),
+            Some(PathBuf::from("/j/experts/lab"))
+        );
+        assert_eq!(root("/w/other"), None);
+        assert_eq!(
+            root("/w/labx"),
+            None,
+            "path prefix must match whole components"
+        );
+    }
+
+    #[test]
+    fn ensure_home_creates_layout_and_keeps_existing_readme() {
+        let dir = tmpdir("home");
+        let home = dir.join("experts/lab");
+        ensure_expert_home(&home, "lab").unwrap();
+        assert!(home.join("notes").is_dir() && home.join("scratch").is_dir());
+        fs::write(home.join("README.md"), "mine").unwrap();
+        ensure_expert_home(&home, "lab").unwrap();
+        assert_eq!(fs::read_to_string(home.join("README.md")).unwrap(), "mine");
+        assert!(home_section(&home).contains("Your home folder is"));
         fs::remove_dir_all(dir).ok();
     }
 
